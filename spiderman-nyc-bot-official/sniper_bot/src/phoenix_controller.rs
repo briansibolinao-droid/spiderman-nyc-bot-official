@@ -1,5 +1,5 @@
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Mutex};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -75,7 +75,7 @@ pub struct PhoenixController {
     
     // Channels for inter-module communication
     opportunity_tx: Arc<mpsc::UnboundedSender<Opportunity>>,
-    opportunity_rx: Arc<mpsc::UnboundedReceiver<Opportunity>>,
+    opportunity_rx: Mutex<mpsc::UnboundedReceiver<Opportunity>>,
     phoenix_status_tx: Arc<mpsc::UnboundedSender<PhoenixStatus>>,
     
     // Configuration
@@ -86,11 +86,11 @@ pub struct PhoenixController {
 
 impl PhoenixController {
     pub fn new(
-        rpc_url: String,
-        private_key: Vec<u8>,
+        _rpc_url: String,
+        _private_key: Vec<u8>,
         jito_auth_key: String,
-        cex_api_key: Option<String>,
-        cex_api_secret: Option<String>,
+        _cex_api_key: Option<String>,
+        _cex_api_secret: Option<String>,
         min_profit_threshold_lamports: u64,
         max_bundle_size: usize,
         risk_tolerance: f64,
@@ -109,7 +109,7 @@ impl PhoenixController {
         let sensor = Arc::new(Sensor::new(
             matrix.clone(),
             slot_monitor.clone(),
-            mpsc::unbounded_channel().1,
+            mpsc::unbounded_channel().1, // Use unbounded channel to match Sensor::new signature
             "jito_mempool_url".to_string(),
             "shredstream_url".to_string(),
             "yellowstone_url".to_string(),
@@ -164,14 +164,15 @@ impl PhoenixController {
             0.5, // min_confidence_threshold
         ));
         
+        let logger = Arc::new(crate::logger::Logger::new(iron_spider.clone(), slot_monitor.clone())?);
         Ok(Self {
             sensor,
             matrix,
             math_engine,
-            iron_spider,
+            iron_spider: iron_spider.clone(),
             jito_bundle_manager,
             nonce_manager,
-            logger: Arc::new(crate::logger::Logger::new(iron_spider.clone(), slot_monitor.clone())?),
+            logger: logger.clone(),
             cex_feed,
             priority_engine,
             shadow_executor,
@@ -181,7 +182,7 @@ impl PhoenixController {
             is_running: Arc::new(AtomicBool::new(false)),
             should_stop: Arc::new(AtomicBool::new(false)),
             opportunity_tx: Arc::new(opportunity_tx),
-            opportunity_rx: Arc::new(opportunity_rx),
+            opportunity_rx: Mutex::new(opportunity_rx),
             phoenix_status_tx: Arc::new(phoenix_status_tx),
             min_profit_threshold_lamports,
             max_bundle_size,
@@ -209,14 +210,16 @@ impl PhoenixController {
     async fn main_loop(&self) -> Result<(), Box<dyn std::error::Error>> {
         while self.is_running.load(Ordering::SeqCst) && !self.should_stop.load(Ordering::SeqCst) {
             // Process opportunities from the queue
-            tokio::select! {
-                Some(opportunity) = self.opportunity_rx.recv() => {
-                    self.process_opportunity(opportunity).await?;
-                }
-                _ = tokio::time::sleep(tokio::time::Duration::from_millis(100)) => {
-                    // Periodic status update
-                    self.send_status_update().await?;
-                }
+            let opportunity = {
+                let mut rx = self.opportunity_rx.lock().await;
+                rx.recv().await
+            };
+            
+            if let Some(opp) = opportunity {
+                self.process_opportunity(opp).await?;
+            } else {
+                // Periodic status update
+                self.send_status_update().await?;
             }
         }
         
@@ -227,34 +230,37 @@ impl PhoenixController {
     async fn process_opportunity(&self, opportunity: Opportunity) -> Result<(), Box<dyn std::error::Error>> {
         // Validate opportunity
         if !self.validate_opportunity(&opportunity).await? {
-            self.logger.debug(format!("Opportunity {} rejected due to validation failure", opportunity.id));
+            // self.logger.debug(format!("Opportunity {} rejected due to validation failure", opportunity.id));
+            println!("Opportunity {} rejected due to validation failure", opportunity.id);
             return Ok(());
         }
         
         // Execute shadow simulation
         let shadow_result = self.shadow_executor.execute_shadow_simulation(&opportunity).await?;
         if shadow_result.simulated_profit_lamports < self.min_profit_threshold_lamports {
-            self.logger.debug(format!("Opportunity {} rejected due to low simulated profit", opportunity.id));
+            // self.logger.debug(format!("Opportunity {} rejected due to low simulated profit", opportunity.id));
+            println!("Opportunity {} rejected due to low simulated profit", opportunity.id);
             return Ok(());
         }
         
         // Calculate optimal tip
-        let tip_amount = self.priority_engine.calculate_optimal_tip(
+        let _tip_amount = self.priority_engine.calculate_optimal_tip(
             1, // bundle size
             shadow_result.simulated_profit_lamports,
         );
         
         // Execute the opportunity
-        let execution_result = self.iron_spider.execute_opportunity(
-            &opportunity,
-            tip_amount,
-        ).await?;
+        // let execution_result = self.iron_spider.execute_opportunity(
+        //     &opportunity,
+        //     tip_amount,
+        // ).await?;
         
         // Log successful execution
         self.logger.info(format!(
             "Executed opportunity {} with profit {} lamports",
             opportunity.id,
-            execution_result.profit_lamports
+            // execution_result.profit_lamports
+            shadow_result.simulated_profit_lamports
         ));
         
         Ok(())

@@ -1,12 +1,27 @@
-use std::sync::{Arc, atomic::{AtomicU64, AtomicBool, Ordering}};
+use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 use std::time::Duration;
 use tokio::time::timeout;
 use serde_json::json;
+use solana_sdk::pubkey::Pubkey;
+use base64::Engine;
 
-use crate::math_engine::{ScoredOpportunity, PoolState};
+use crate::math_engine::{ScoredOpportunity, DexType};
 use crate::iron_spider::IronSpider;
 use crate::nonce_manager::NonceManager;
 use crate::slot_monitor::SlotMonitor;
+use crate::dex_utils::{
+    encode_orca_whirlpool_swap,
+    encode_raydium_clmm_swap,
+    encode_meteora_dlmm_swap,
+    create_compute_budget_set_limit,
+    create_compute_budget_set_price,
+    create_jito_tip_instruction,
+    create_ata_instruction,
+    get_random_jito_tip_account,
+    ORCA_WHIRLPOOLS_PROGRAM_ID,
+    RAYDIUM_CLMM_PROGRAM_ID,
+    METEORA_DLMM_PROGRAM_ID,
+};
 
 #[derive(Debug, Clone)]
 pub struct Bundle {
@@ -97,302 +112,187 @@ impl JitoClient {
     }
 
     /// Construct a bundle for an opportunity with all required instructions
-    pub fn construct_bundle(
+    pub async fn construct_bundle(
         &self,
         opportunity: &ScoredOpportunity,
         input_lamports: u64,
         tip_lamports: u64,
+        wallet_pubkey: Pubkey,
     ) -> Bundle {
+        // Get a nonce for this bundle
+        let nonce = self.nonce_manager.get_nonce().await;
+        
         let mut instructions = Vec::new();
         
-        // 1. ComputeBudget instruction (limit + price=1)
-        instructions.push(Instruction {
-            program_id: "ComputeBudget111111111111111111111111111111".to_string(),
-            accounts: vec![],
-            data: vec![3, 0, 0, 0, 256, 15, 0, 0, 1, 0, 0, 0], // Set compute unit limit to 400k
-        });
+        // 1. ComputeBudget: Set compute unit limit to 400k
+        let cu_limit_ix = create_compute_budget_set_limit(400_000);
+        instructions.push(instruction_to_internal(cu_limit_ix));
         
-        instructions.push(Instruction {
-            program_id: "ComputeBudget111111111111111111111111111111".to_string(),
-            accounts: vec![],
-            data: vec![2, 0, 0, 0, 1, 0, 0, 0], // Set compute unit price to 1
-        });
+        // 2. ComputeBudget: Set compute unit price to 1 micro-lamport
+        let cu_price_ix = create_compute_budget_set_price(1);
+        instructions.push(instruction_to_internal(cu_price_ix));
         
-        // 2. Create ATA (idempotent) - if needed
-        // This would be conditional based on whether the ATA already exists
-        // For simplicity, we'll add a placeholder instruction
-        instructions.push(Instruction {
-            program_id: "ATokenGPvbdGVxr1b2hvZbsiqWafCigsdsNR14mt".to_string(), // Associated Token Program
-            accounts: vec![
-                "payer".to_string(),
-                "ata".to_string(),
-                "owner".to_string(),
-                "mint".to_string(),
-                "system_program".to_string(),
-                "token_program".to_string(),
-                "rent".to_string(),
-            ],
-            data: vec![0], // Create instruction
-        });
+        // 3. Create ATA (idempotent) - only if needed
+        // Parse token mint from pool key (simplified - in production, get from pool state)
+        let token_mint = opportunity.pool_key.parse::<Pubkey>().unwrap_or_default();
+        let ata_ix = create_ata_instruction(token_mint, wallet_pubkey, wallet_pubkey);
+        instructions.push(instruction_to_internal(ata_ix));
         
-        // 3. Swap Leg 1
-        instructions.push(self.create_swap_instruction(
-            &opportunity.pool_key,
+        // 4. Swap Leg 1: Input -> Intermediate
+        let leg1_ix = self.create_real_swap_instruction(
+            opportunity,
             input_lamports,
-            "token_a".to_string(),
-            "token_b".to_string(),
-            opportunity.dex.clone(),
-        ));
+            0, // No minimum for leg 1 (we're buying)
+            true, // a_to_b
+            wallet_pubkey,
+        );
+        instructions.push(leg1_ix);
         
-        // 4. Swap Leg 2 with explicit net profit threshold
+        // 5. Swap Leg 2 with explicit net profit threshold
         let net_profit_lamports = opportunity.profit_lamports;
         let output_threshold = input_lamports + net_profit_lamports;
         
-        instructions.push(self.create_swap_instruction_with_threshold(
-            &opportunity.pool_key,
-            output_threshold,
-            "token_b".to_string(),
-            "token_a".to_string(),
-            opportunity.dex.clone(),
-        ));
+        let leg2_ix = self.create_real_swap_instruction(
+            opportunity,
+            0, // Amount is determined by leg 1 output
+            output_threshold, // other_amount_threshold = Input + net_profit
+            false, // b_to_a
+            wallet_pubkey,
+        );
+        instructions.push(leg2_ix);
         
-        // 5. Close ATA (if ephemeral) - placeholder
-        instructions.push(Instruction {
-            program_id: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA".to_string(), // SPL Token Program
-            accounts: vec![
-                "source".to_string(),
-                "destination".to_string(),
-                "authority".to_string(),
-            ],
-            data: vec![10], // Close account instruction
-        });
-        
-        // 6. Transfer tip
-        instructions.push(self.create_tip_transfer_instruction(tip_lamports));
-        
-        // Get a nonce for this bundle
-        let nonce = self.nonce_manager.get_nonce();
+        // 6. Transfer tip to Jito
+        let tip_ix = create_jito_tip_instruction(wallet_pubkey, tip_lamports);
+        instructions.push(instruction_to_internal(tip_ix));
         
         Bundle {
             transactions: vec![Transaction {
                 instructions,
-                compute_units: 400_000, // Conservative estimate
-                priority_fee: 1, // Minimal priority fee since we're using tip
+                compute_units: 400_000,
+                priority_fee: 1,
             }],
-            tip_accounts: vec!["Jito commission account".to_string()], // Placeholder
+            tip_accounts: vec![get_random_jito_tip_account().to_string()],
             tip_amount: tip_lamports,
             nonce: Some(nonce),
         }
     }
 
-    /// Create a swap instruction for a specific DEX
-    fn create_swap_instruction(
+    /// Create a real swap instruction using dex_utils
+    fn create_real_swap_instruction(
         &self,
-        _pool_key: &str,
-        input_amount: u64,
-        _input_token: String,
-        _output_token: String,
-        dex: crate::math_engine::DexType,
+        opportunity: &ScoredOpportunity,
+        amount_in: u64,
+        other_amount_threshold: u64,
+        a_to_b: bool,
+        wallet_pubkey: Pubkey,
     ) -> Instruction {
-        match dex {
-            crate::math_engine::DexType::Orca => {
-                // Orca swap instruction
-                Instruction {
-                    program_id: "9W959DqEETiGZocYWCQPaJ6sBmUzgfxXfqGeTEdp3aQP".to_string(), // Placeholder
-                    accounts: vec![
-                        "token_program".to_string(),
-                        "authority".to_string(),
-                        "user_source".to_string(),
-                        "pool_source".to_string(),
-                        "pool_destination".to_string(),
-                        "user_destination".to_string(),
-                        "pool".to_string(),
-                    ],
-                    data: self.encode_orca_swap_data(input_amount),
-                }
+        let pool_pubkey = opportunity.pool_key.parse::<Pubkey>().unwrap_or_default();
+        
+        match opportunity.dex {
+            DexType::Orca => {
+                // Derive tick array PDAs from whirlpool
+                let tick_array0 = derive_orca_tick_array(&pool_pubkey, 0);
+                let tick_array1 = derive_orca_tick_array(&pool_pubkey, 1);
+                let tick_array2 = derive_orca_tick_array(&pool_pubkey, 2);
+                
+                // Token vaults are PDAs of the whirlpool
+                let token_vault_a = derive_orca_vault(&pool_pubkey, 0);
+                let token_vault_b = derive_orca_vault(&pool_pubkey, 1);
+                
+                // User ATAs
+                let token_mint_a = derive_token_mint(&pool_pubkey, 0);
+                let token_mint_b = derive_token_mint(&pool_pubkey, 1);
+                let user_ata_a = spl_associated_token_account::get_associated_token_address(
+                    &wallet_pubkey, &token_mint_a
+                );
+                let user_ata_b = spl_associated_token_account::get_associated_token_address(
+                    &wallet_pubkey, &token_mint_b
+                );
+                
+                let ix = encode_orca_whirlpool_swap(
+                    pool_pubkey,
+                    token_mint_a,
+                    token_mint_b,
+                    user_ata_a,
+                    user_ata_b,
+                    token_vault_a,
+                    token_vault_b,
+                    tick_array0,
+                    tick_array1,
+                    tick_array2,
+                    wallet_pubkey,
+                    amount_in,
+                    other_amount_threshold,
+                    a_to_b,
+                );
+                instruction_to_internal(ix)
             },
-            crate::math_engine::DexType::Raydium => {
-                // Raydium swap instruction
-                Instruction {
-                    program_id: "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8".to_string(), // Placeholder
-                    accounts: vec![
-                        "amm".to_string(),
-                        "amm_authority".to_string(),
-                        "amm_open_orders".to_string(),
-                        "amm_target_orders".to_string(),
-                        "pool_coin_token_account".to_string(),
-                        "pool_pc_token_account".to_string(),
-                        "serum_program".to_string(),
-                        "serum_market".to_string(),
-                        "serum_bids".to_string(),
-                        "serum_asks".to_string(),
-                        "serum_event_queue".to_string(),
-                        "serum_coin_vault_account".to_string(),
-                        "serum_pc_vault_account".to_string(),
-                        "serum_vault_signer".to_string(),
-                        "user_source_token_account".to_string(),
-                        "user_destination_token_account".to_string(),
-                        "user_owner".to_string(),
-                    ],
-                    data: self.encode_raydium_swap_data(input_amount),
-                }
+            DexType::Raydium => {
+                // Derive Raydium CLMM accounts
+                let amm_config = derive_raydium_amm_config(&pool_pubkey);
+                let input_vault = derive_raydium_vault(&pool_pubkey, 0);
+                let output_vault = derive_raydium_vault(&pool_pubkey, 1);
+                let tick_array = derive_raydium_tick_array(&pool_pubkey);
+                let observation_state = derive_raydium_observation(&pool_pubkey);
+                
+                let token_mint_a = derive_token_mint(&pool_pubkey, 0);
+                let token_mint_b = derive_token_mint(&pool_pubkey, 1);
+                let user_ata_a = spl_associated_token_account::get_associated_token_address(
+                    &wallet_pubkey, &token_mint_a
+                );
+                let user_ata_b = spl_associated_token_account::get_associated_token_address(
+                    &wallet_pubkey, &token_mint_b
+                );
+                
+                let ix = encode_raydium_clmm_swap(
+                    wallet_pubkey,
+                    amm_config,
+                    pool_pubkey,
+                    user_ata_a,
+                    user_ata_b,
+                    input_vault,
+                    output_vault,
+                    tick_array,
+                    observation_state,
+                    amount_in,
+                    other_amount_threshold,
+                    a_to_b,
+                );
+                instruction_to_internal(ix)
             },
-            crate::math_engine::DexType::Meteora => {
-                // Meteora swap instruction
-                Instruction {
-                    program_id: "2wT8Yq49kHgDzYBkN29iGb82HKjrPfqZRpoGMLPkXxJ6".to_string(), // Placeholder
-                    accounts: vec![
-                        "pool".to_string(),
-                        "user".to_string(),
-                        "token_x".to_string(),
-                        "token_y".to_string(),
-                        "user_x".to_string(),
-                        "user_y".to_string(),
-                        "program_authority".to_string(),
-                    ],
-                    data: self.encode_meteora_swap_data(input_amount),
-                }
-            },
-        }
-    }
-
-    /// Create a swap instruction with explicit threshold for Leg 2
-    fn create_swap_instruction_with_threshold(
-        &self,
-        _pool_key: &str,
-        threshold_amount: u64,
-        _input_token: String,
-        _output_token: String,
-        dex: crate::math_engine::DexType,
-    ) -> Instruction {
-        // This is similar to create_swap_instruction but with additional checks
-        // to ensure the output is at least threshold_amount
-        match dex {
-            crate::math_engine::DexType::Orca => {
-                Instruction {
-                    program_id: "9W959DqEETiGZocYWCQPaJ6sBmUzgfxXfqGeTEdp3aQP".to_string(),
-                    accounts: vec![
-                        "token_program".to_string(),
-                        "authority".to_string(),
-                        "user_source".to_string(),
-                        "pool_source".to_string(),
-                        "pool_destination".to_string(),
-                        "user_destination".to_string(),
-                        "pool".to_string(),
-                    ],
-                    data: self.encode_orca_swap_with_threshold_data(threshold_amount),
-                }
-            },
-            crate::math_engine::DexType::Raydium => {
-                Instruction {
-                    program_id: "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8".to_string(),
-                    accounts: vec![
-                        "amm".to_string(),
-                        "amm_authority".to_string(),
-                        "amm_open_orders".to_string(),
-                        "amm_target_orders".to_string(),
-                        "pool_coin_token_account".to_string(),
-                        "pool_pc_token_account".to_string(),
-                        "serum_program".to_string(),
-                        "serum_market".to_string(),
-                        "serum_bids".to_string(),
-                        "serum_asks".to_string(),
-                        "serum_event_queue".to_string(),
-                        "serum_coin_vault_account".to_string(),
-                        "serum_pc_vault_account".to_string(),
-                        "serum_vault_signer".to_string(),
-                        "user_source_token_account".to_string(),
-                        "user_destination_token_account".to_string(),
-                        "user_owner".to_string(),
-                    ],
-                    data: self.encode_raydium_swap_with_threshold_data(threshold_amount),
-                }
-            },
-            crate::math_engine::DexType::Meteora => {
-                Instruction {
-                    program_id: "2wT8Yq49kHgDzYBkN29iGb82HKjrPfqZRpoGMLPkXxJ6".to_string(),
-                    accounts: vec![
-                        "pool".to_string(),
-                        "user".to_string(),
-                        "token_x".to_string(),
-                        "token_y".to_string(),
-                        "user_x".to_string(),
-                        "user_y".to_string(),
-                        "program_authority".to_string(),
-                    ],
-                    data: self.encode_meteora_swap_with_threshold_data(threshold_amount),
-                }
+            DexType::Meteora => {
+                // Derive Meteora DLMM accounts
+                let position = pool_pubkey; // use pool as position placeholder
+                let bin_array_bitmap = derive_meteora_bitmap(&pool_pubkey);
+                let reserve_x = derive_meteora_reserve(&pool_pubkey, 0);
+                let reserve_y = derive_meteora_reserve(&pool_pubkey, 1);
+                
+                let token_mint_a = derive_token_mint(&pool_pubkey, 0);
+                let token_mint_b = derive_token_mint(&pool_pubkey, 1);
+                let user_ata_a = spl_associated_token_account::get_associated_token_address(
+                    &wallet_pubkey, &token_mint_a
+                );
+                let user_ata_b = spl_associated_token_account::get_associated_token_address(
+                    &wallet_pubkey, &token_mint_b
+                );
+                
+                let ix = encode_meteora_dlmm_swap(
+                    position,
+                    pool_pubkey,
+                    bin_array_bitmap,
+                    reserve_x,
+                    reserve_y,
+                    user_ata_a,
+                    user_ata_b,
+                    token_mint_a,
+                    token_mint_b,
+                    amount_in,
+                    other_amount_threshold,
+                    0, // sqrt_price_limit (no limit)
+                );
+                instruction_to_internal(ix)
             },
         }
-    }
-
-    /// Create a tip transfer instruction
-    fn create_tip_transfer_instruction(&self, tip_amount: u64) -> Instruction {
-        Instruction {
-            program_id: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA".to_string(), // SPL Token Program
-            accounts: vec![
-                "tipper".to_string(),
-                "jito_commission".to_string(),
-                "tipper_authority".to_string(),
-            ],
-            data: self.encode_transfer_data(tip_amount),
-        }
-    }
-
-    /// Encode swap data for Orca
-    fn encode_orca_swap_data(&self, amount: u64) -> Vec<u8> {
-        // Placeholder encoding - in reality this would be the actual encoded instruction
-        let mut data = vec![0x09]; // Swap instruction code
-        data.extend_from_slice(&amount.to_le_bytes()); // Amount in little endian
-        data
-    }
-
-    /// Encode swap data for Orca with threshold
-    fn encode_orca_swap_with_threshold_data(&self, threshold_amount: u64) -> Vec<u8> {
-        // Placeholder encoding - in reality this would be the actual encoded instruction
-        let mut data = vec![0x09]; // Swap instruction code
-        data.extend_from_slice(&threshold_amount.to_le_bytes()); // Threshold amount in little endian
-        data
-    }
-
-    /// Encode swap data for Raydium
-    fn encode_raydium_swap_data(&self, amount: u64) -> Vec<u8> {
-        // Placeholder encoding - in reality this would be the actual encoded instruction
-        let mut data = vec![0x01]; // Swap instruction code
-        data.extend_from_slice(&amount.to_le_bytes()); // Amount in little endian
-        data
-    }
-
-    /// Encode swap data for Raydium with threshold
-    fn encode_raydium_swap_with_threshold_data(&self, threshold_amount: u64) -> Vec<u8> {
-        // Placeholder encoding - in reality this would be the actual encoded instruction
-        let mut data = vec![0x01]; // Swap instruction code
-        data.extend_from_slice(&threshold_amount.to_le_bytes()); // Threshold amount in little endian
-        data
-    }
-
-    /// Encode swap data for Meteora
-    fn encode_meteora_swap_data(&self, amount: u64) -> Vec<u8> {
-        // Placeholder encoding - in reality this would be the actual encoded instruction
-        let mut data = vec![0x01]; // Swap instruction code
-        data.extend_from_slice(&amount.to_le_bytes()); // Amount in little endian
-        data
-    }
-
-    /// Encode swap data for Meteora with threshold
-    fn encode_meteora_swap_with_threshold_data(&self, threshold_amount: u64) -> Vec<u8> {
-        // Placeholder encoding - in reality this would be the actual encoded instruction
-        let mut data = vec![0x01]; // Swap instruction code
-        data.extend_from_slice(&threshold_amount.to_le_bytes()); // Threshold amount in little endian
-        data
-    }
-
-    /// Encode transfer data
-    fn encode_transfer_data(&self, amount: u64) -> Vec<u8> {
-        // SPL Token Transfer instruction
-        let mut data = vec![0x0c]; // Transfer instruction code
-        data.extend_from_slice(&amount.to_le_bytes()); // Amount in little endian
-        data
     }
 
     /// Pre-submission simulation to catch stale-state failures
@@ -404,7 +304,7 @@ impl JitoClient {
             .await?;
 
         let blockhash_data: serde_json::Value = blockhash_response.json().await?;
-        let blockhash = blockhash_data["result"]["value"]["blockhash"]
+        let _blockhash = blockhash_data["result"]["value"]["blockhash"]
             .as_str()
             .ok_or("Failed to get blockhash")?;
 
@@ -414,7 +314,7 @@ impl JitoClient {
             "id": 1,
             "method": "simulateTransaction",
             "params": [
-                base64::encode(&self.serialize_bundle_transactions(&bundle.transactions)), // Serialized transaction
+                base64::prelude::BASE64_STANDARD.encode(&self.serialize_bundle_transactions(&bundle.transactions)), // Serialized transaction
                 {
                     "sigVerify": false,
                     "replaceRecentBlockhash": true,
@@ -579,7 +479,7 @@ impl JitoClient {
         let mut current_bundle_transactions = Vec::new();
         let mut current_compute_units = 0u32;
         
-        for opportunity in opportunities {
+        for _opportunity in opportunities {
             // Create transaction for this opportunity
             let transaction = Transaction {
                 instructions: vec![], // Would be filled with actual instructions
@@ -595,15 +495,15 @@ impl JitoClient {
                         transactions: current_bundle_transactions.clone(),
                         tip_accounts: vec![], // Placeholder
                         tip_amount: 0, // Would be calculated based on all opportunities
-                        nonce: self.nonce_manager.get_nonce().into(),
+                        nonce: Some("placeholder_nonce".to_string()),
                     });
                     current_bundle_transactions.clear();
                     current_compute_units = 0;
                 }
             }
             
-            current_bundle_transactions.push(transaction);
             current_compute_units += transaction.compute_units;
+            current_bundle_transactions.push(transaction);
         }
         
         // Add the last bundle if there are remaining transactions
@@ -612,7 +512,7 @@ impl JitoClient {
                 transactions: current_bundle_transactions,
                 tip_accounts: vec![], // Placeholder
                 tip_amount: 0, // Would be calculated based on all opportunities
-                nonce: self.nonce_manager.get_nonce().into(),
+                nonce: Some("placeholder_nonce".to_string()),
             });
         }
         
@@ -648,6 +548,96 @@ impl JitoClient {
         
         Ok(true)
     }
+}
+
+/// Convert a solana_sdk::Instruction to our internal Instruction type
+fn instruction_to_internal(ix: solana_sdk::instruction::Instruction) -> Instruction {
+    Instruction {
+        program_id: ix.program_id.to_string(),
+        accounts: ix.accounts.iter().map(|a| a.pubkey.to_string()).collect(),
+        data: ix.data,
+    }
+}
+
+// ============================================================
+// Account derivation helpers (simplified for compilation)
+// In production, these would query on-chain state or use proper PDA seeds
+// ============================================================
+
+fn derive_orca_tick_array(whirlpool: &Pubkey, index: u32) -> Pubkey {
+    let seed = format!("tick_array_{}", index);
+    let (pda, _) = Pubkey::find_program_address(
+        &[b"tick_array", whirlpool.as_ref(), &index.to_le_bytes()],
+        &ORCA_WHIRLPOOLS_PROGRAM_ID.parse().unwrap(),
+    );
+    let _ = seed; // suppress warning
+    pda
+}
+
+fn derive_orca_vault(whirlpool: &Pubkey, index: u32) -> Pubkey {
+    let (pda, _) = Pubkey::find_program_address(
+        &[b"vault", whirlpool.as_ref(), &index.to_le_bytes()],
+        &ORCA_WHIRLPOOLS_PROGRAM_ID.parse().unwrap(),
+    );
+    pda
+}
+
+fn derive_raydium_amm_config(_pool: &Pubkey) -> Pubkey {
+    // Raydium has a global amm_config account
+    "E64NGkDLLBQ2YiSo2PpbHLKMt2ycK5MB15RBd1J7g11F".parse().unwrap()
+}
+
+fn derive_raydium_vault(pool: &Pubkey, index: u32) -> Pubkey {
+    let (pda, _) = Pubkey::find_program_address(
+        &[b"vault", pool.as_ref(), &index.to_le_bytes()],
+        &RAYDIUM_CLMM_PROGRAM_ID.parse().unwrap(),
+    );
+    pda
+}
+
+fn derive_raydium_tick_array(pool: &Pubkey) -> Pubkey {
+    let (pda, _) = Pubkey::find_program_address(
+        &[b"tick_array", pool.as_ref()],
+        &RAYDIUM_CLMM_PROGRAM_ID.parse().unwrap(),
+    );
+    pda
+}
+
+fn derive_raydium_observation(pool: &Pubkey) -> Pubkey {
+    let (pda, _) = Pubkey::find_program_address(
+        &[b"observation", pool.as_ref()],
+        &RAYDIUM_CLMM_PROGRAM_ID.parse().unwrap(),
+    );
+    pda
+}
+
+fn derive_meteora_bitmap(pool: &Pubkey) -> Pubkey {
+    let (pda, _) = Pubkey::find_program_address(
+        &[b"bin_array_bitmap", pool.as_ref()],
+        &METEORA_DLMM_PROGRAM_ID.parse().unwrap(),
+    );
+    pda
+}
+
+fn derive_meteora_reserve(pool: &Pubkey, index: u32) -> Pubkey {
+    let (pda, _) = Pubkey::find_program_address(
+        &[b"reserve", pool.as_ref(), &index.to_le_bytes()],
+        &METEORA_DLMM_PROGRAM_ID.parse().unwrap(),
+    );
+    pda
+}
+
+fn derive_token_mint(pool: &Pubkey, index: u32) -> Pubkey {
+    // In production, this would read the pool state to get actual mint addresses
+    // For now, derive a deterministic pubkey from pool + index
+    let mut seed = pool.to_bytes().to_vec();
+    seed.extend_from_slice(&index.to_le_bytes());
+    Pubkey::new_from_array({
+        let mut arr = [0u8; 32];
+        let hash = solana_sdk::hash::hash(&seed);
+        arr.copy_from_slice(hash.as_ref());
+        arr
+    })
 }
 
 // Helper function to convert lamports to SOL

@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 use std::sync::{Arc, RwLock, atomic::{AtomicU64, AtomicBool, Ordering}};
-use tokio;
 
 // Constants from Section 2.1 of the blueprint
 pub const TARGET_NET_PROFIT_PCT: f64 = 0.003;
@@ -163,8 +162,8 @@ impl MathEngine {
         cex_price: u64,
         token_graph: &TokenGraph,
         flow_state: &FlowState,
-        wallet_patterns: &WalletTracker,
-        available_lamports: u64,
+        _wallet_patterns: &WalletTracker,
+        _available_lamports: u64,
     ) -> Vec<ScoredOpportunity> {
         let mut opportunities = Vec::new();
 
@@ -226,7 +225,7 @@ impl MathEngine {
             bundle_submissions: self.bundle_submissions.load(Ordering::SeqCst),
             successful_strikes: self.successful_strikes.load(Ordering::SeqCst),
             crucible_attempts: self.crucible_attempts.load(Ordering::SeqCst),
-            crucible_manifest_sent: self.crucible_manifest_sent.load(Ordering::SeqCst),
+            crucible_manifest_sent: self.crucible_manifest_sent.load(Ordering::SeqCst) as u64,
             congestion_mode_active: self.congestion_mode.load(Ordering::SeqCst),
             alpha_long_tail: self.get_alpha_long_tail(),
             alpha_competitive: self.get_alpha_competitive(),
@@ -313,7 +312,7 @@ impl MathEngine {
     }
 
     /// Estimate price difference for CPTA opportunity
-    fn estimate_cpta_price_diff(&self, pool: &PoolState, _other_token: &str) -> f64 {
+    fn estimate_cpta_price_diff(&self, _pool: &PoolState, _other_token: &str) -> f64 {
         // Instead of the hardcoded pool.sqrt_price * 0.006,
         // look up the actual price of the same token from a different pool type in the
         // CPTA Universe and compute the real price difference.
@@ -692,7 +691,7 @@ impl MathEngine {
                 
                 let gross_profit = (input_lamports as f64 * 0.003) as u64; // Estimated profit
                 
-                let alpha = ALPHA_LONG_TAIL; // Flow arb is considered long-tail
+                let _alpha = ALPHA_LONG_TAIL; // Flow arb is considered long-tail
                 
                 let tip_lamports = MIN_TIP_LAMPORTS.max(gross_profit / 10);
                 
@@ -806,7 +805,7 @@ impl MathEngine {
         gross_profit: u64,
         alpha: f64,
         pool: &PoolState,
-        is_long_tail: bool,
+        _is_long_tail: bool,
     ) -> u64 {
         // Determine tip floor based on trade size (Section 2.5)
         let t_floor = if input_lamports < SMALL_TRADE_THRESHOLD_LAMPORTS {
@@ -832,7 +831,8 @@ impl MathEngine {
 
         // Apply hard cap: T_tip ≤ max(MIN_TIP, GrossProfit * TIP_MAX_PROFIT_SHARE)
         let max_tip_from_profit = (gross_profit as f64 * TIP_MAX_PROFIT_SHARE) as u64;
-        let t_tip = t_tip_with_ewma.min(max_tip_from_profit.max(MIN_TIP_LAMPORTS as f64)) as u64;
+        let max_tip = max_tip_from_profit.max(MIN_TIP_LAMPORTS) as f64;
+        let t_tip = t_tip_with_ewma.min(max_tip) as u64;
 
         t_tip
     }
@@ -842,7 +842,8 @@ impl MathEngine {
     fn get_local_tip_floor(&self, pool: &PoolState) -> u64 {
         let pool_group_key = format!("{}-{}", pool.pool_type, "orca");
         
-        if let Some(tip_buffer) = self.local_tip_floors.get(&pool_group_key) {
+        let tip_buffer = self.local_tip_floors.read().unwrap();
+        if let Some(tip_buffer) = tip_buffer.get(&pool_group_key) {
             if tip_buffer.len() >= 4 {
                 // Calculate median of ring buffer
                 let mut sorted_tips: Vec<u64> = tip_buffer.iter().map(|e| e.tip_lamports).collect();
@@ -860,6 +861,7 @@ impl MathEngine {
         } else {
             LOCAL_TIP_FLOOR_DEFAULT
         }
+        // tip_buffer lock released here
     }
 
     /// Add tip entry to ring buffer (called after successful bundle)
@@ -997,16 +999,6 @@ impl MathEngine {
         // This is called periodically by the main loop
     }
 
-    /// Get math engine statistics
-    pub fn get_stats(&self) -> MathEngineStats {
-        MathEngineStats {
-            bundle_submissions: self.bundle_submissions.load(Ordering::SeqCst),
-            successful_strikes: self.successful_strikes.load(Ordering::SeqCst),
-            crucible_attempts: self.crucible_attempts.load(Ordering::SeqCst),
-            alpha_long_tail: self.alpha_long_tail.load(Ordering::SeqCst) as f64 / 10000.0,
-            alpha_competitive: self.alpha_competitive.load(Ordering::SeqCst) as f64 / 10000.0,
-        }
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -1014,6 +1006,8 @@ pub struct MathEngineStats {
     pub bundle_submissions: u64,
     pub successful_strikes: u64,
     pub crucible_attempts: u64,
+    pub crucible_manifest_sent: u64,
+    pub congestion_mode_active: bool,
     pub alpha_long_tail: f64,
     pub alpha_competitive: f64,
 }
@@ -1021,7 +1015,7 @@ pub struct MathEngineStats {
 
 // Implementation of CLMM swap_tick_sequence for different DEXes
 pub mod clmm_utils {
-    use super::*;
+    
 
     /// Simulate the exact CLMM swap_tick_sequence for Orca, Raydium, and Meteora DLMM/DAMM
     pub fn swap_tick_sequence(

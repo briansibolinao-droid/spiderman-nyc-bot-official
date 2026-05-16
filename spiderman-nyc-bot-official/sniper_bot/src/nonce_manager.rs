@@ -147,7 +147,7 @@ impl NonceManager {
     pub async fn return_nonce(&self, nonce: &str) {
         let mut active = self.active_nonces.lock().await;
         
-        if let Some(mut nonce_account) = active.get_mut(nonce) {
+        if let Some(nonce_account) = active.get_mut(nonce) {
             // Increment usage count
             nonce_account.usage_count += 1;
             nonce_account.last_used = Instant::now();
@@ -192,7 +192,7 @@ impl NonceManager {
             nonce_account.last_used = Instant::now();
             
             // Update lifecycle
-            if let Some(mut lifecycle) = self.nonce_lifecycle.lock().await.get_mut(nonce) {
+            if let Some(lifecycle) = self.nonce_lifecycle.lock().await.get_mut(nonce) {
                 lifecycle.last_refreshed = Instant::now();
                 lifecycle.refresh_count += 1;
             }

@@ -16,7 +16,7 @@ pub struct AccountUpdate {
 pub struct Sensor {
     matrix: Arc<Matrix>,
     slot_monitor: Arc<SlotMonitor>,
-    cex_feed_rx: mpsc::Receiver<u64>, // Receive CEX price updates from cex_feed module
+    cex_feed_rx: mpsc::UnboundedReceiver<u64>, // Receive CEX price updates from cex_feed module
     jito_mempool_url: String,
     shredstream_url: String,
     yellowstone_url: String,
@@ -31,7 +31,7 @@ impl Sensor {
     pub fn new(
         matrix: Arc<Matrix>,
         slot_monitor: Arc<SlotMonitor>,
-        cex_feed_rx: mpsc::Receiver<u64>,
+        cex_feed_rx: mpsc::UnboundedReceiver<u64>,
         jito_mempool_url: String,
         shredstream_url: String,
         yellowstone_url: String,
@@ -250,7 +250,7 @@ pub fn identify_program_id(account_data: &[u8]) -> Option<String> {
 }
 
 // Helper function to deserialize pool state based on program ID
-pub fn deserialize_pool_state(program_id: &str, data: &[u8]) -> Option<PoolState> {
+pub fn deserialize_pool_state(program_id: &str, _data: &[u8]) -> Option<PoolState> {
     // This would contain the actual deserialization logic for each DEX
     // Orca, Raydium, Meteora have different pool structures
     

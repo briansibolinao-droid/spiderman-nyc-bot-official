@@ -1,10 +1,182 @@
-use std::sync::{Arc, atomic::{AtomicU64, AtomicBool, Ordering}};
-use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
+use std::collections::HashMap;
 use tokio::sync::{Mutex, mpsc};
 use std::time::{Duration, Instant};
+use reqwest::Client as ReqwestClient;
+use serde::Deserialize;
+use serde_json::json;
 
 use crate::iron_spider::IronSpider;
 use crate::slot_monitor::SlotMonitor;
+
+/// Configuration for rapid capital unlock via processed commitment level
+#[derive(Debug, Clone)]
+pub struct RapidUnlockConfig {
+    /// Aux RPC URL for processed signature subscriptions
+    pub aux_rpc_url: String,
+    /// Whether rapid unlock is enabled
+    pub enabled: bool,
+}
+
+/// Crucible telemetry state for tracking bot performance
+#[derive(Debug, Clone)]
+pub struct CrucibleTelemetry {
+    /// Total submissions since last report
+    total_submissions: Arc<AtomicU64>,
+    /// Total successful strikes since last report
+    total_successes: Arc<AtomicU64>,
+    /// Threshold before sending report
+    report_threshold: u64,
+    /// Last reported count
+    last_reported: Arc<AtomicU64>,
+    /// Telegram bot token
+    telegram_token: Option<String>,
+    /// Telegram chat ID
+    telegram_chat_id: Option<String>,
+}
+
+impl CrucibleTelemetry {
+    pub fn new(
+        report_threshold: u64,
+        telegram_token: Option<String>,
+        telegram_chat_id: Option<String>,
+    ) -> Self {
+        Self {
+            total_submissions: Arc::new(AtomicU64::new(0)),
+            total_successes: Arc::new(AtomicU64::new(0)),
+            report_threshold,
+            last_reported: Arc::new(AtomicU64::new(0)),
+            telegram_token,
+            telegram_chat_id,
+        }
+    }
+
+    /// Record a submission attempt
+    pub fn record_submission(&self) {
+        let count = self.total_submissions.fetch_add(1, Ordering::SeqCst) + 1;
+        
+        // Check if we've hit the threshold
+        if count >= self.report_threshold && 
+           self.last_reported.load(Ordering::SeqCst) < self.report_threshold {
+            self.last_reported.store(self.report_threshold, Ordering::SeqCst);
+            // Send crucible manifest asynchronously
+            let telemetry = self.clone();
+            tokio::spawn(async move {
+                telemetry.send_crucible_manifest().await;
+            });
+        }
+    }
+
+    /// Record a successful strike
+    pub fn record_success(&self) {
+        self.total_successes.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Get current stats
+    pub fn get_stats(&self) -> (u64, u64) {
+        (
+            self.total_submissions.load(Ordering::SeqCst),
+            self.total_successes.load(Ordering::SeqCst),
+        )
+    }
+
+    /// Send crucible manifest to Telegram
+    async fn send_crucible_manifest(&self) {
+        let (submissions, successes) = self.get_stats();
+        let success_rate = if submissions > 0 {
+            successes as f64 / submissions as f64
+        } else {
+            0.0
+        };
+
+        let manifest = format!(
+            "🕷️ **CRUCIBLE MANIFEST**\n\n\
+             Submissions: {}\n\
+             Successes: {}\n\
+             Success Rate: {:.2}%\n\
+             Threshold: {}\n\n\
+             Status: Trading continues...",
+            submissions, successes, success_rate * 100.0, self.report_threshold
+        );
+
+        if let (Some(token), Some(chat_id)) = (&self.telegram_token, &self.telegram_chat_id) {
+            let client = ReqwestClient::new();
+            let url = format!(
+                "https://api.telegram.org/bot{}/sendMessage",
+                token
+            );
+            
+            match client.post(&url)
+                .json(&json!({
+                    "chat_id": chat_id,
+                    "text": manifest,
+                    "parse_mode": "Markdown"
+                }))
+                .send()
+                .await {
+                Ok(response) => {
+                    if response.status().is_success() {
+                        println!("Crucible manifest sent successfully");
+                    } else {
+                        eprintln!("Failed to send crucible manifest: {}", response.status());
+                    }
+                }
+                Err(e) => {
+                    eprintln!("Failed to send crucible manifest: {}", e);
+                }
+            }
+        } else {
+            // Log manifest if no Telegram configured
+            println!("=== CRUCIBLE MANIFEST (threshold reached) ===");
+            println!("Submissions: {}", submissions);
+            println!("Successes: {}", successes);
+            println!("Success Rate: {:.2}%", success_rate * 100.0);
+            println!("================================================");
+        }
+    }
+}
+
+/// Processed signature error response from Solana RPC
+#[derive(Debug, Deserialize)]
+struct SignatureSubscriptionResult {
+    #[serde(rename = "result")]
+    result: Option<SignatureSubscriptionResponse>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SignatureSubscriptionResponse {
+    value: Option<SignatureValueUpdate>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SignatureValueUpdate {
+    err: Option<serde_json::Value>,
+}
+
+/// Transaction meta information for revert detection
+#[derive(Debug, Deserialize)]
+struct TransactionMeta {
+    #[serde(rename = "err")]
+    err: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GetTransactionResponse {
+    #[serde(rename = "result")]
+    result: Option<TransactionResult>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TransactionResult {
+    #[serde(rename = "transaction")]
+    transaction: TransactionData,
+}
+
+#[derive(Debug, Deserialize)]
+struct TransactionData {
+    #[serde(rename = "meta")]
+    meta: Option<TransactionMeta>,
+}
 
 #[derive(Debug, Clone)]
 pub struct SignatureEntry {
@@ -49,6 +221,15 @@ pub struct Logger {
     confirmation_timeout_slots: u64,
     finalized_timeout_slots: u64,
     cleanup_interval_ms: u64,
+    
+    // Rapid capital unlock configuration
+    rapid_unlock_config: Option<RapidUnlockConfig>,
+    
+    // Crucible telemetry
+    crucible_telemetry: Option<CrucibleTelemetry>,
+    
+    // HTTP client for aux RPC calls
+    http_client: ReqwestClient,
 }
 
 #[derive(Debug)]
@@ -85,6 +266,21 @@ impl Logger {
         iron_spider: Arc<IronSpider>,
         slot_monitor: Arc<SlotMonitor>,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::with_config(
+            iron_spider,
+            slot_monitor,
+            None,  // No rapid unlock config
+            None,  // No crucible telemetry
+        )
+    }
+
+    /// Create a new Logger with optional rapid unlock and crucible telemetry
+    pub fn with_config(
+        iron_spider: Arc<IronSpider>,
+        slot_monitor: Arc<SlotMonitor>,
+        rapid_unlock_config: Option<RapidUnlockConfig>,
+        crucible_telemetry: Option<CrucibleTelemetry>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let (signature_tx, signature_rx) = mpsc::unbounded_channel();
         
         Ok(Self {
@@ -104,6 +300,9 @@ impl Logger {
             confirmation_timeout_slots: 5,   // Confirm within 5 slots (~2 seconds)
             finalized_timeout_slots: 32,     // Finalize within 32 slots (~12.8 seconds)
             cleanup_interval_ms: 60_000,     // Cleanup every minute
+            rapid_unlock_config,
+            crucible_telemetry,
+            http_client: ReqwestClient::new(),
         })
     }
 
@@ -128,10 +327,30 @@ impl Logger {
     pub async fn start_logger(&self) -> Result<(), Box<dyn std::error::Error>> {
         let mut signature_rx = self.signature_rx.lock().await;
         
+        // Start rapid unlock listener if configured
+        if let Some(config) = &self.rapid_unlock_config {
+            if config.enabled {
+                let aux_rpc_url = config.aux_rpc_url.clone();
+                let iron_spider_weak = Arc::downgrade(&self.iron_spider);
+                tokio::spawn(async move {
+                    if let Err(e) = Self::listen_processed_signatures(&aux_rpc_url, iron_spider_weak).await {
+                        eprintln!("Rapid unlock listener error: {}", e);
+                    }
+                });
+            }
+        }
+        
         loop {
             tokio::select! {
                 // Process signature updates
                 Some(update) = signature_rx.recv() => {
+                    // Record submission for crucible telemetry
+                    if let SignatureUpdate::Submitted { .. } = &update {
+                        if let Some(telemetry) = &self.crucible_telemetry {
+                            telemetry.record_submission();
+                        }
+                    }
+                    
                     self.process_signature_update(update).await?;
                 }
                 
@@ -144,6 +363,97 @@ impl Logger {
                 _ = tokio::time::sleep(Duration::from_millis(self.cleanup_interval_ms)) => {
                     self.cleanup_old_entries().await?;
                 }
+            }
+        }
+    }
+
+    /// Listen for processed signature commitments and detect reverts.
+    /// This subscribes to signatureSubscribe with commitment "processed" via the aux RPC.
+    /// When a processed signature arrives with an error, immediately release capital.
+    async fn listen_processed_signatures(
+        aux_rpc_url: &str,
+        iron_spider_weak: std::sync::Weak<IronSpider>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use tokio::time::{interval, Duration};
+        
+        let mut interval = interval(Duration::from_secs(1));
+        
+        loop {
+            interval.tick().await;
+            
+            // Check if iron_spider is still alive
+            if iron_spider_weak.upgrade().is_none() {
+                println!("Rapid unlock listener shutting down (IronSpider dropped)");
+                break;
+            }
+            
+            // For a production implementation, this would maintain a persistent
+            // WebSocket connection to the aux RPC for signatureSubscribe with
+            // commitment "processed". Here we poll for recently submitted signatures
+            // that haven't been confirmed yet.
+            
+            // In a real implementation:
+            // 1. Maintain a list of pending signatures (not yet confirmed)
+            // 2. Subscribe to signatureSubscribe with commitment "processed"
+            // 3. When a signature receives "processed" commitment, call getTransaction
+            // 4. Check meta.err for errors
+            // 5. If err is Some, immediately call iron_spider.release_capital(signature)
+            
+            // Placeholder: Poll for reverted transactions
+            // This would query recent signatures and check for reverts
+            Self::check_pending_reverts(aux_rpc_url, &iron_spider_weak).await;
+        }
+        
+        Ok(())
+    }
+
+    /// Check pending signatures for reverts via getTransaction
+    async fn check_pending_reverts(
+        _aux_rpc_url: &str,
+        _iron_spider_weak: &std::sync::Weak<IronSpider>,
+    ) {
+        // Production implementation would:
+        // 1. Query signatureSubscribe results for processed commitment
+        // 2. For each processed signature with an error:
+        //    - Call getTransaction(signature) to get full details
+        //    - Check meta.err != null
+        //    - If reverted, call iron_spider.release_capital(signature)
+        
+        // Placeholder implementation:
+        // let client = ReqwestClient::new();
+        // let request = json!({
+        //     "jsonrpc": "2.0",
+        //     "id": 1,
+        //     "method": "signatureSubscribe",
+        //     "params": [
+        //         {"allSigsForAccount": wallet_pubkey},
+        //         {"commitment": "processed"}
+        //     ]
+        // });
+        // 
+        // match client.post(aux_rpc_url).json(&request).send().await {
+        //     Ok(response) => {
+        //         // Parse response for error signatures
+        //         // Call iron_spider.release_capital for reverted txs
+        //     }
+        //     Err(e) => eprintln!("Failed to check processed signatures: {}", e),
+        // }
+    }
+
+    /// Handle processed signature with potential revert
+    /// This is called when a processed signature arrives indicating a revert
+    pub async fn handle_processed_revert(&self, signature: &str) {
+        eprintln!("Rapid unlock: Detected revert for signature {}, releasing capital immediately", signature);
+        
+        // Immediately release capital without waiting for finalization
+        match self.iron_spider.release_capital(signature).await {
+            Ok(_) => {
+                println!("Rapid unlock: Successfully released capital for reverted signature {}", signature);
+                // Update stats
+                self.stats.total_signatures_failed.fetch_add(1, Ordering::SeqCst);
+            }
+            Err(e) => {
+                eprintln!("Rapid unlock: Failed to release capital for {}: {}", signature, e);
             }
         }
     }

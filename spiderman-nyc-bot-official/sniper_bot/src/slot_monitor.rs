@@ -1,4 +1,4 @@
-use std::sync::{Arc, atomic::{AtomicU64, AtomicBool, Ordering}};
+use std::sync::{Arc, atomic::{AtomicU64, AtomicBool, Ordering}, Mutex};
 use std::collections::VecDeque;
 use tokio::sync::mpsc;
 use serde::{Deserialize, Serialize};
@@ -9,6 +9,41 @@ pub struct SlotUpdate {
     pub slot_duration_ms: u64,
     pub congestion_level: f64,
     pub timestamp: u64,
+}
+
+// Global congestion mode flag accessible via Arc<AtomicBool>
+static CONGESTION_MODE: AtomicBool = AtomicBool::new(false);
+
+// Global turbo mode flag for Alpenglow Turbo Detection
+static TURBO_MODE: AtomicBool = AtomicBool::new(false);
+
+/// Get the global congestion mode flag
+pub fn get_congestion_mode() -> bool {
+    CONGESTION_MODE.load(Ordering::SeqCst)
+}
+
+/// Set the global congestion mode flag
+pub fn set_congestion_mode(value: bool) {
+    CONGESTION_MODE.store(value, Ordering::SeqCst);
+}
+
+/// Get the global turbo mode flag
+pub fn get_turbo_mode() -> bool {
+    TURBO_MODE.load(Ordering::SeqCst)
+}
+
+/// Set the global turbo mode flag
+pub fn set_turbo_mode(value: bool) {
+    TURBO_MODE.store(value, Ordering::SeqCst);
+}
+
+/// Tick interval based on current mode (200ms for turbo, 400ms normal)
+pub fn get_tick_interval_ms() -> u64 {
+    if get_turbo_mode() {
+        200
+    } else {
+        400
+    }
 }
 
 pub struct SlotMonitor {
@@ -32,9 +67,32 @@ pub struct SlotMonitor {
     // Stats
     total_slot_updates: AtomicU64,
     high_congestion_events: AtomicU64,
+    
+    // EWMA slot duration for congestion/turbo detection (interior mutability)
+    ewma_state: Mutex<EwmaState>,
+}
+
+#[derive(Debug, Clone)]
+struct EwmaState {
+    ewma_slot_ms: f64,
+    consecutive_low_readings: u32,
+    consecutive_high_readings: u32,
 }
 
 impl SlotMonitor {
+    /// EWMA alpha for smoothing slot duration readings
+    const EWMA_ALPHA: f64 = 0.3;
+    /// Consecutive readings required to enter/exit turbo mode
+    const TURBO_CONSECUTIVE_THRESHOLD: u32 = 10;
+    /// Turbo entry threshold: ewma < 350ms
+    const TURBO_ENTRY_THRESHOLD: f64 = 350.0;
+    /// Turbo exit threshold: ewma > 500ms
+    const TURBO_EXIT_THRESHOLD: f64 = 500.0;
+    /// Congestion entry threshold: ewma > 500ms
+    const CONGESTION_ENTRY_THRESHOLD: f64 = 500.0;
+    /// Congestion exit threshold: ewma < 450ms
+    const CONGESTION_EXIT_THRESHOLD: f64 = 450.0;
+
     pub fn new(
         slot_tx: mpsc::UnboundedSender<SlotUpdate>,
         history_buffer_size: usize,
@@ -52,6 +110,11 @@ impl SlotMonitor {
             is_active: Arc::new(AtomicBool::new(true)),
             total_slot_updates: AtomicU64::new(0),
             high_congestion_events: AtomicU64::new(0),
+            ewma_state: Mutex::new(EwmaState {
+                ewma_slot_ms: 400.0,
+                consecutive_low_readings: 0,
+                consecutive_high_readings: 0,
+            }),
         }
     }
 
@@ -114,6 +177,9 @@ impl SlotMonitor {
             self.high_congestion_events.fetch_add(1, Ordering::SeqCst);
         }
         
+        // Update congestion/turbo mode flags based on slot duration
+        self.update_mode_flags(slot_duration);
+        
         Ok(())
     }
 
@@ -141,6 +207,11 @@ impl SlotMonitor {
         self.current_slot.load(Ordering::SeqCst)
     }
 
+    /// Update the current slot number (called from sensor.rs when ShredStream/Yellowstone provides slot updates)
+    pub fn update_current_slot(&self, slot_number: u64) {
+        self.current_slot.store(slot_number, Ordering::SeqCst);
+    }
+
     /// Get current slot duration in milliseconds
     pub fn get_slot_duration_ms(&self) -> u64 {
         self.slot_duration_ms.load(Ordering::SeqCst)
@@ -151,9 +222,65 @@ impl SlotMonitor {
         self.congestion_level.load(Ordering::SeqCst) as f64 / 1000.0
     }
 
-    /// Check if network is congested
+    /// Check if network is congested (legacy method using congestion level)
     pub fn is_congested(&self) -> bool {
         self.get_congestion_level() > self.congestion_threshold
+    }
+
+    /// Update congestion and turbo mode flags based on EWMA slot duration.
+    /// This implements the blueprint's Section 2.2 logic:
+    /// - Enter congestion mode when ewma_slot_ms > 500ms
+    /// - Exit congestion mode when ewma_slot_ms < 450ms for 10 consecutive readings
+    /// - Enter turbo mode when ewma_slot_ms < 350ms for 10 consecutive readings
+    /// - Exit turbo mode when ewma_slot_ms > 500ms for 10 consecutive readings
+    pub fn update_mode_flags(&self, slot_duration_ms: u64) {
+        let mut state = self.ewma_state.lock().unwrap();
+        
+        // Update EWMA
+        let duration_f64 = slot_duration_ms as f64;
+        state.ewma_slot_ms = Self::EWMA_ALPHA * duration_f64 + (1.0 - Self::EWMA_ALPHA) * state.ewma_slot_ms;
+        
+        let ewma = state.ewma_slot_ms;
+        
+        // Turbo mode detection
+        if ewma < Self::TURBO_ENTRY_THRESHOLD {
+            state.consecutive_low_readings += 1;
+            state.consecutive_high_readings = 0;
+            if state.consecutive_low_readings >= Self::TURBO_CONSECUTIVE_THRESHOLD {
+                set_turbo_mode(true);
+            }
+        } else if ewma > Self::TURBO_EXIT_THRESHOLD {
+            state.consecutive_high_readings += 1;
+            state.consecutive_low_readings = 0;
+            if state.consecutive_high_readings >= Self::TURBO_CONSECUTIVE_THRESHOLD {
+                set_turbo_mode(false);
+            }
+        } else {
+            // Between thresholds: reset both counters
+            state.consecutive_low_readings = 0;
+            state.consecutive_high_readings = 0;
+            // Exit turbo if in intermediate zone
+            if ewma > Self::TURBO_ENTRY_THRESHOLD {
+                set_turbo_mode(false);
+            }
+        }
+        
+        // Congestion mode detection (independent of turbo)
+        if ewma > Self::CONGESTION_ENTRY_THRESHOLD {
+            set_congestion_mode(true);
+        } else if ewma < Self::CONGESTION_EXIT_THRESHOLD {
+            state.consecutive_low_readings += 1;
+            if state.consecutive_low_readings >= Self::TURBO_CONSECUTIVE_THRESHOLD {
+                set_congestion_mode(false);
+                state.consecutive_low_readings = 0;
+            }
+        }
+    }
+
+    /// Get the current EWMA slot duration in milliseconds
+    pub fn get_ewma_slot_ms(&self) -> f64 {
+        let state = self.ewma_state.lock().unwrap();
+        state.ewma_slot_ms
     }
 
     /// Get slot monitor statistics

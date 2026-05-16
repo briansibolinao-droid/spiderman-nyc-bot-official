@@ -1,6 +1,5 @@
 use std::sync::{Arc, atomic::{AtomicU64, AtomicBool, Ordering}};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::time::Instant;
 use tokio::sync::mpsc;
 use serde::{Deserialize, Serialize};
 
@@ -16,7 +15,7 @@ pub struct WalletPattern {
     pub timestamp: u64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum WalletPatternType {
     Whale,
     Arbitrageur,
@@ -173,7 +172,7 @@ impl WalletTracker {
     fn classify_wallet_pattern(
         &self,
         pattern: &WalletPattern,
-        activity: &WalletActivity,
+        _activity: &WalletActivity,
     ) -> (WalletPatternType, f64) {
         // Simple classification logic based on volume and frequency
         

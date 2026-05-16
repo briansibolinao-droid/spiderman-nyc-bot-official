@@ -239,47 +239,46 @@ impl FlowArb {
                 if !pool_matches {
                     continue;
                 }
-                    // Create opportunity based on flow direction
-                    let (input_token, output_token, input_amount) = if signal.direction == FlowDirection::BuyPressure {
-                        // Expect price to go up, so buy now
-                        (token_a.to_string(), token_b.to_string(), sol_to_lamports(1.0))
-                    } else {
-                        // Expect price to go down, so sell now
-                        (token_b.to_string(), token_a.to_string(), sol_to_lamports(1.0))
-                    };
+                // Create opportunity based on flow direction
+                let (input_token, output_token, input_amount) = if signal.direction == FlowDirection::BuyPressure {
+                    // Expect price to go up, so buy now
+                    (token_a.to_string(), token_b.to_string(), sol_to_lamports(1.0))
+                } else {
+                    // Expect price to go down, so sell now
+                    (token_b.to_string(), token_a.to_string(), sol_to_lamports(1.0))
+                };
+                
+                // Get current pool state to estimate profit
+                if let Some(pool_state) = self.matrix.get_pool_state(&pool_info.pubkey) {
+                    let expected_profit = self.estimate_preposition_profit(
+                        &pool_state,
+                        input_amount,
+                        &signal,
+                    );
                     
-                    // Get current pool state to estimate profit
-                    if let Some(pool_state) = self.matrix.get_pool_state(&pool_info.pubkey) {
-                        let expected_profit = self.estimate_preposition_profit(
-                            &pool_state,
-                            input_amount,
-                            &signal,
-                        );
+                    if expected_profit > 0 {
+                        let opportunity = Opportunity {
+                            id: format!("flow_arb_{}", std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap()
+                                .as_millis()),
+                            pool_key: pool_info.pubkey.clone(),
+                            dex: match pool_info.dex.as_str() {
+                                "orca" | "Orca" => DexType::Orca,
+                                "raydium" | "Raydium" => DexType::Raydium,
+                                "meteora" | "Meteora" => DexType::Meteora,
+                                _ => DexType::Orca,
+                            },
+                            token_a_mint: input_token,
+                            token_b_mint: output_token,
+                            token_a_is_input: true,
+                            input_amount_lamports: input_amount,
+                            expected_output_lamports: input_amount + expected_profit,
+                            expected_profit_lamports: expected_profit,
+                            timestamp_ms: signal.timestamp,
+                        };
                         
-                        if expected_profit > 0 {
-                            let opportunity = Opportunity {
-                                id: format!("flow_arb_{}", std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .unwrap()
-                                    .as_millis()),
-                                pool_key: pool_info.pubkey.clone(),
-                                dex: match pool_info.dex.as_str() {
-                                    "orca" | "Orca" => DexType::Orca,
-                                    "raydium" | "Raydium" => DexType::Raydium,
-                                    "meteora" | "Meteora" => DexType::Meteora,
-                                    _ => DexType::Orca,
-                                },
-                                token_a_mint: input_token,
-                                token_b_mint: output_token,
-                                token_a_is_input: true,
-                                input_amount_lamports: input_amount,
-                                expected_output_lamports: input_amount + expected_profit,
-                                expected_profit_lamports: expected_profit,
-                                timestamp_ms: signal.timestamp,
-                            };
-                            
-                            return Ok(Some(opportunity));
-                        }
+                        return Ok(Some(opportunity));
                     }
                 }
             }

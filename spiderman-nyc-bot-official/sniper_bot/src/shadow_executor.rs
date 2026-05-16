@@ -1,9 +1,8 @@
 use std::sync::{Arc, atomic::{AtomicU64, AtomicBool, Ordering}};
-use std::collections::HashMap;
 use tokio::sync::mpsc;
 use serde::{Deserialize, Serialize};
 
-use crate::math_engine::{PoolState, DexType, Opportunity};
+use crate::math_engine::{PoolState, Opportunity};
 use crate::matrix::Matrix;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

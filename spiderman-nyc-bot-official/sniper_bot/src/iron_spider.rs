@@ -1,8 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{Arc, atomic::{AtomicU64, AtomicBool, Ordering}};
+use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex;
-use tokio::time::sleep;
 
 #[derive(Debug, Clone)]
 pub struct Reservation {
@@ -75,7 +74,7 @@ impl IronSpider {
     pub async fn release_capital(&self, signature: &str) -> Result<(), String> {
         let mut reservations = self.reservations.lock().await;
         
-        if let Some(reservation) = reservations.get(signature) {
+        if let Some(_reservation) = reservations.get(signature) {
             // Remove the reservation
             let reservation = reservations.remove(signature)
                 .ok_or("Reservation not found")?;
