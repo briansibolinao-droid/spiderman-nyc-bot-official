@@ -1,7 +1,6 @@
 use std::sync::{Arc, RwLock, atomic::{AtomicU64, Ordering}};
 use std::collections::HashMap;
 use std::time::SystemTime;
-use tokio::sync::mpsc;
 
 use crate::math_engine::{PoolState, TokenGraph};
 use crate::slot_monitor::SlotMonitor;
@@ -18,7 +17,7 @@ pub struct Matrix {
     canonical_state: Arc<RwLock<HashMap<String, PoolState>>>,
     
     // CPTA Universe: TokenMint → Vec<(DEX, PoolType, PoolAddress)>
-    cpti_universe: Arc<RwLock<HashMap<String, Vec<DexPoolInfo>>>>,
+    cpta_universe: Arc<RwLock<HashMap<String, Vec<DexPoolInfo>>>>,
     
     // CEX Data
     cex_price: Arc<AtomicU64>,
@@ -29,30 +28,17 @@ pub struct Matrix {
     
     // Slot Monitor
     slot_monitor: Arc<SlotMonitor>,
-    
-    // Channel for sending updates to other components
-    update_tx: Arc<mpsc::UnboundedSender<MatrixUpdate>>,
-}
-
-#[derive(Debug, Clone)]
-pub enum MatrixUpdate {
-    PoolStateChanged { pool_key: String, new_state: PoolState },
-    CexPriceUpdated { price: u64, timestamp: SystemTime },
-    WalletBalanceUpdated { balance: u64 },
 }
 
 impl Matrix {
     pub fn new(slot_monitor: Arc<SlotMonitor>) -> Result<Self, Box<dyn std::error::Error>> {
-        let (update_tx, _update_rx) = mpsc::unbounded_channel();
-        
         Ok(Self {
             canonical_state: Arc::new(RwLock::new(HashMap::new())),
-            cpti_universe: Arc::new(RwLock::new(HashMap::new())),
+            cpta_universe: Arc::new(RwLock::new(HashMap::new())),
             cex_price: Arc::new(AtomicU64::new(0)),
             cex_timestamp: Arc::new(RwLock::new(SystemTime::now())),
             wallet_balance: Arc::new(AtomicU64::new(0)),
             slot_monitor,
-            update_tx: Arc::new(update_tx),
         })
     }
 
@@ -60,12 +46,7 @@ impl Matrix {
     pub fn update_pool_state(&self, pool_key: String, new_state: PoolState) {
         if let Ok(mut state_map) = self.canonical_state.write() {
             state_map.insert(pool_key.clone(), new_state.clone());
-            
-            // Notify other components of the update
-            let _ = self.update_tx.send(MatrixUpdate::PoolStateChanged { 
-                pool_key, 
-                new_state 
-            });
+            // CEX feeds and other components subscribe directly
         }
     }
 
@@ -93,12 +74,6 @@ impl Matrix {
         if let Ok(mut ts) = self.cex_timestamp.write() {
             *ts = timestamp;
         }
-        
-        // Notify other components of the update
-        let _ = self.update_tx.send(MatrixUpdate::CexPriceUpdated { 
-            price, 
-            timestamp 
-        });
     }
 
     /// Get CEX price
@@ -118,11 +93,6 @@ impl Matrix {
     /// Update wallet balance
     pub fn update_wallet_balance(&self, balance: u64) {
         self.wallet_balance.store(balance, std::sync::atomic::Ordering::Relaxed);
-        
-        // Notify other components of the update
-        let _ = self.update_tx.send(MatrixUpdate::WalletBalanceUpdated { 
-            balance 
-        });
     }
 
     /// Get wallet balance
@@ -146,8 +116,8 @@ impl Matrix {
         }
         
         // Update the CPTA universe
-        if let Ok(mut cpti_map) = self.cpti_universe.write() {
-            *cpti_map = universe;
+        if let Ok(mut cpta_map) = self.cpta_universe.write() {
+            *cpta_map = universe;
         }
         
         Ok(())
@@ -155,8 +125,8 @@ impl Matrix {
 
     /// Get pools for a specific token mint (for CPTA lookups)
     pub fn get_pools_for_token(&self, token_mint: &str) -> Option<Vec<DexPoolInfo>> {
-        if let Ok(cpti_map) = self.cpti_universe.read() {
-            cpti_map.get(token_mint).cloned()
+        if let Ok(cpta_map) = self.cpta_universe.read() {
+            cpta_map.get(token_mint).cloned()
         } else {
             None
         }
@@ -164,8 +134,8 @@ impl Matrix {
 
     /// Get all token mints in the CPTA universe
     pub fn get_all_token_mints(&self) -> Vec<String> {
-        if let Ok(cpti_map) = self.cpti_universe.read() {
-            cpti_map.keys().cloned().collect()
+        if let Ok(cpta_map) = self.cpta_universe.read() {
+            cpta_map.keys().cloned().collect()
         } else {
             Vec::new()
         }
@@ -173,8 +143,8 @@ impl Matrix {
 
     /// Get the complete CPTA universe
     pub fn get_cpta_universe(&self) -> HashMap<String, Vec<DexPoolInfo>> {
-        if let Ok(cpti_map) = self.cpti_universe.read() {
-            cpti_map.clone()
+        if let Ok(cpta_map) = self.cpta_universe.read() {
+            cpta_map.clone()
         } else {
             HashMap::new()
         }
@@ -252,9 +222,9 @@ impl Matrix {
     pub fn update_pool_twap(&self, pool_key: &str, twap_value: f64) {
         if let Ok(mut state_map) = self.canonical_state.write() {
             if let Some(pool_state) = state_map.get_mut(pool_key) {
-                // Add to TWAP buffer, keeping only the most recent values
+                // Add to TWAP buffer, keeping only the last 10 entries (blueprint requirement)
                 pool_state.twap_buffer.push(twap_value);
-                if pool_state.twap_buffer.len() > 100 { // Keep last 100 values
+                if pool_state.twap_buffer.len() > 10 { // Keep last 10 values
                     pool_state.twap_buffer.remove(0);
                 }
             }
@@ -268,7 +238,7 @@ impl Matrix {
 
     /// Get a reference to the CPTA universe for direct access (use cautiously)
     pub fn get_cpta_universe_ref(&self) -> Arc<RwLock<HashMap<String, Vec<DexPoolInfo>>>> {
-        Arc::clone(&self.cpti_universe)
+        Arc::clone(&self.cpta_universe)
     }
 
     /// Clear all data (useful for resets)
@@ -279,8 +249,8 @@ impl Matrix {
         }
         
         // Clear CPTA universe
-        if let Ok(mut cpti_map) = self.cpti_universe.write() {
-            cpti_map.clear();
+        if let Ok(mut cpta_map) = self.cpta_universe.write() {
+            cpta_map.clear();
         }
         
         // Reset CEX data
@@ -300,14 +270,21 @@ impl Matrix {
 pub fn create_token_graph_from_cpta_universe(matrix: &Matrix) -> TokenGraph {
     let mut edges: HashMap<String, Vec<(String, String)>> = HashMap::new();
     
-    let cpti_universe = matrix.get_cpta_universe();
+    let cpta_universe = matrix.get_cpta_universe();
     
-    for (token_mint, pools) in cpti_universe {
+    for (token_mint, pools) in cpta_universe {
         for pool_info in pools {
-            // This is a simplified representation - in reality, we'd need to know
-            // the other token in each pool to create proper connections
-            edges.entry(token_mint.clone()).or_insert_with(Vec::new)
-                .push(("OTHER_TOKEN_MINT".to_string(), pool_info.pubkey.clone()));
+            // Get the pool state to find the other token
+            if let Some(pool_state) = matrix.get_pool_state(&pool_info.pubkey) {
+                // Add edge between token_a and token_b
+                let other_token = if &pool_state.token_a_mint == &token_mint {
+                    pool_state.token_b_mint.clone()
+                } else {
+                    pool_state.token_a_mint.clone()
+                };
+                edges.entry(token_mint.clone()).or_insert_with(Vec::new)
+                    .push((other_token, pool_info.pubkey.clone()));
+            }
         }
     }
     
