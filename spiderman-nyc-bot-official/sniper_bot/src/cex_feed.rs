@@ -1,5 +1,5 @@
 use std::sync::{Arc, atomic::{AtomicU64, AtomicBool, Ordering}};
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::sync::mpsc;
 use tokio::time::sleep;
 use serde::{Deserialize, Serialize};
@@ -82,7 +82,7 @@ impl CexFeed {
         Ok(CexPriceUpdate {
             token_pair: "SOL/USDC".to_string(),
             price: simulated_price as f64,
-            timestamp: Instant::now().duration_since(Instant::UNIX_EPOCH).unwrap().as_millis() as u64,
+            timestamp: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64,
             exchange: "Binance".to_string(),
         })
     }
@@ -90,7 +90,7 @@ impl CexFeed {
     /// Validate a price update based on spread and age criteria
     fn validate_price_update(&self, update: &CexPriceUpdate) -> bool {
         // Check age first
-        let current_time = Instant::now().duration_since(Instant::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let current_time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
         if current_time - update.timestamp > self.max_age_ms {
             return false;
         }
@@ -114,7 +114,7 @@ impl CexFeed {
         // Update current price
         self.current_price.store(price_lamports, Ordering::SeqCst);
         self.last_update_time.store(
-            Instant::now().duration_since(Instant::UNIX_EPOCH).unwrap().as_millis() as u64,
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64,
             Ordering::SeqCst,
         );
         
@@ -142,7 +142,7 @@ impl CexFeed {
     /// Check if the feed is stale (older than max_age_ms)
     pub fn is_stale(&self) -> bool {
         let last_update = self.get_last_update_time();
-        let current_time = Instant::now().duration_since(Instant::UNIX_EPOCH).unwrap().as_millis() as u64;
+        let current_time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
         current_time - last_update > self.max_age_ms
     }
 
@@ -221,7 +221,7 @@ mod tests {
         let valid_update = CexPriceUpdate {
             token_pair: "SOL/USDC".to_string(),
             price: 100_000_000.0,
-            timestamp: Instant::now().duration_since(Instant::UNIX_EPOCH).unwrap().as_millis() as u64,
+            timestamp: SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64,
             exchange: "Binance".to_string(),
         };
         

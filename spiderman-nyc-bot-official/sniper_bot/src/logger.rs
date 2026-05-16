@@ -112,6 +112,18 @@ impl Logger {
         Arc::clone(&self.signature_tx)
     }
 
+    /// Log an informational message
+    pub fn info(&self, message: String) {
+        // Implementation for logging info
+        println!("INFO: {}", message);
+    }
+    
+    /// Log an error message
+    pub fn error(&self, message: String) {
+        // Implementation for logging errors
+        eprintln!("ERROR: {}", message);
+    }
+
     /// Start the logger processing loop
     pub async fn start_logger(&self) -> Result<(), Box<dyn std::error::Error>> {
         let mut signature_rx = self.signature_rx.lock().await;

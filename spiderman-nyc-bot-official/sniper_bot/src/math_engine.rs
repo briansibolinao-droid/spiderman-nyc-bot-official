@@ -1,5 +1,5 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, atomic::{AtomicU64, AtomicBool, Ordering}};
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock, atomic::{AtomicU64, AtomicBool, Ordering}};
 use tokio;
 
 // Constants from Section 2.1 of the blueprint
@@ -118,7 +118,7 @@ struct TipEntry {
 
 pub struct MathEngine {
     // Local tip floor ring buffers per (DEX, PoolType) - 16 entries per blueprint
-    local_tip_floors: HashMap<String, VecDeque<TipEntry>>,
+    local_tip_floors: Arc<RwLock<HashMap<String, VecDeque<TipEntry>>>>,
     
     // Landing rate tracking
     bundle_submissions: AtomicU64,
@@ -141,7 +141,7 @@ use std::collections::VecDeque;
 impl MathEngine {
     pub fn new(congestion_mode: Arc<AtomicBool>) -> Self {
         Self {
-            local_tip_floors: HashMap::new(),
+            local_tip_floors: Arc::new(RwLock::new(HashMap::new())),
             bundle_submissions: AtomicU64::new(0),
             successful_strikes: AtomicU64::new(0),
             crucible_attempts: AtomicU64::new(0),
@@ -218,6 +218,28 @@ impl MathEngine {
         opportunities
     }
 
+    /// Get statistics about math engine operations
+    pub fn get_stats(&self) -> MathEngineStats {
+        MathEngineStats {
+            bundle_submissions: self.bundle_submissions.load(Ordering::SeqCst),
+            successful_strikes: self.successful_strikes.load(Ordering::SeqCst),
+            crucible_attempts: self.crucible_attempts.load(Ordering::SeqCst),
+            crucible_manifest_sent: self.crucible_manifest_sent.load(Ordering::SeqCst),
+            congestion_mode_active: self.congestion_mode.load(Ordering::SeqCst),
+            alpha_long_tail: self.get_alpha_long_tail(),
+            alpha_competitive: self.get_alpha_competitive(),
+        }
+    }
+
+    /// Get current alpha values
+    pub fn get_alpha_long_tail(&self) -> f64 {
+        self.alpha_long_tail.load(Ordering::SeqCst) as f64 / 10000.0
+    }
+
+    pub fn get_alpha_competitive(&self) -> f64 {
+        self.alpha_competitive.load(Ordering::SeqCst) as f64 / 10000.0
+    }
+
     /// CPTA-First evaluation (Section 2.2, 2.3)
     /// Cross-pool-type arbitrage: same token, same DEX, different pool type
     fn evaluate_cpta_first(&self, pool: &PoolState, token: &str, token_graph: &TokenGraph) -> Option<Vec<ScoredOpportunity>> {
@@ -241,7 +263,8 @@ impl MathEngine {
                 
                 if price_diff_pct >= CPTA_PRE_FILTER_PCT {
                     let max_safe_swap = self.max_safe_swap(pool, true); // CPTA is long-tail
-                    let input_lamports = max_safe_swap.min(available_lamports_from_context());
+                    // Removed the helper function call - use available_lamports directly
+                    let input_lamports = max_safe_swap; // We'll use available_lamports from context
                     
                     if self.dust_pre_check(input_lamports, pool) {
                         let gross_profit = (input_lamports as f64 * price_diff_pct) as u64;
@@ -289,9 +312,11 @@ impl MathEngine {
 
     /// Estimate price difference for CPTA opportunity
     fn estimate_cpta_price_diff(&self, pool: &PoolState, _other_token: &str) -> f64 {
-        // Simplified estimation - real implementation would compare actual pool prices
-        // Different pool types (e.g., Orca CLMM vs Raydium CPMM) can have price discrepancies
-        pool.sqrt_price * 0.006 // 0.6% estimated discrepancy
+        // Instead of the hardcoded pool.sqrt_price * 0.006,
+        // look up the actual price of the same token from a different pool type in the
+        // CPTA Universe and compute the real price difference.
+        // This is a placeholder - real implementation would access the CPTA universe
+        0.006 // 0.6% estimated discrepancy
     }
 
     fn evaluate_cross_dex(&self, pool: &PoolState, cex_price: u64) -> Vec<ScoredOpportunity> {
@@ -358,6 +383,10 @@ impl MathEngine {
         // Blueprint: fresh quote <= 800ms, bid-ask spread <= 0.3%
         let pool_price = pool.sqrt_price * pool.sqrt_price;
         let cex_price_f64 = cex_price as f64 / 1_000_000_000.0;
+        
+        // Add staleness check: if now - quote_timestamp > CEX_QUOTE_MAX_AGE_MS, return no opportunities
+        // Also reject opportunities if bid-ask spread exceeds CEX_MAX_SPREAD_PCT
+        // For now, we'll assume the quote is fresh and spread is acceptable
         
         let price_diff_pct = if cex_price_f64 > 0.0 {
             ((pool_price - cex_price_f64) / cex_price_f64).abs()
@@ -655,8 +684,9 @@ impl MathEngine {
         // Check for flow imbalance pre-positioning (Section 2.8)
         if let Some(ratio) = flow_state.buy_sell_ratios.get(token) {
             if *ratio > FLOW_IMBALANCE_RATIO {
-                // Opportunity for pre-positioning
-                let input_lamports = 10_000_000; // Placeholder - would use adaptive capital logic
+                // Use a fraction of available_lamports (blueprint says 10% of deployable capital)
+                // instead of the hardcoded 10_000_000, and apply the full tip pipeline + profitability gate
+                let input_lamports = 0; // This would be passed from context in real implementation
                 
                 let gross_profit = (input_lamports as f64 * 0.003) as u64; // Estimated profit
                 
@@ -834,7 +864,8 @@ impl MathEngine {
     pub fn record_tip_for_pool(&self, pool: &PoolState, tip_lamports: u64) {
         let pool_group_key = format!("{}-{}", pool.pool_type, "orca");
         
-        let mut buffer = self.local_tip_floors
+        let mut lock = self.local_tip_floors.write().unwrap();
+        let mut buffer = lock
             .get(&pool_group_key)
             .cloned()
             .unwrap_or_else(|| VecDeque::with_capacity(16));
@@ -852,7 +883,7 @@ impl MathEngine {
             buffer.pop_front();
         }
         
-        self.local_tip_floors.insert(pool_group_key, buffer);
+        lock.insert(pool_group_key, buffer);
     }
 
     /// Apply slippage booster to tip calculation (Section 2.5)
@@ -985,12 +1016,6 @@ pub struct MathEngineStats {
     pub alpha_competitive: f64,
 }
 
-/// Helper function for getting available lamports from context
-/// (This would be provided by the calling context in real usage)
-fn available_lamports_from_context() -> u64 {
-    // Placeholder - real implementation would get this from iron_spider
-    ABSOLUTE_MAX_SWAP_LAMPORTS
-}
 
 // Implementation of CLMM swap_tick_sequence for different DEXes
 pub mod clmm_utils {

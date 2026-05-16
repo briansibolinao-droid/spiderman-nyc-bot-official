@@ -1,0 +1,12 @@
+/workspaces/spiderman-nyc-bot-official/spiderman-nyc-bot-official/target/debug/deps/caps-c01215f9f4b54e5d.d: /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/lib.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/errors.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/runtime.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/securebits.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/ambient.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/base.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/bounding.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/nr.rs
+
+/workspaces/spiderman-nyc-bot-official/spiderman-nyc-bot-official/target/debug/deps/libcaps-c01215f9f4b54e5d.rmeta: /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/lib.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/errors.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/runtime.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/securebits.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/ambient.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/base.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/bounding.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/nr.rs
+
+/home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/lib.rs:
+/home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/errors.rs:
+/home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/runtime.rs:
+/home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/securebits.rs:
+/home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/ambient.rs:
+/home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/base.rs:
+/home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/bounding.rs:
+/home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/caps-0.5.6/src/nr.rs:

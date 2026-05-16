@@ -1,0 +1,8 @@
+/workspaces/spiderman-nyc-bot-official/spiderman-nyc-bot-official/target/debug/deps/solana_config_program-4510ed3c9d4fe9da.d: /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/solana-config-program-1.18.26/src/lib.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/solana-config-program-1.18.26/src/config_instruction.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/solana-config-program-1.18.26/src/config_processor.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/solana-config-program-1.18.26/src/date_instruction.rs
+
+/workspaces/spiderman-nyc-bot-official/spiderman-nyc-bot-official/target/debug/deps/libsolana_config_program-4510ed3c9d4fe9da.rmeta: /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/solana-config-program-1.18.26/src/lib.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/solana-config-program-1.18.26/src/config_instruction.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/solana-config-program-1.18.26/src/config_processor.rs /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/solana-config-program-1.18.26/src/date_instruction.rs
+
+/home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/solana-config-program-1.18.26/src/lib.rs:
+/home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/solana-config-program-1.18.26/src/config_instruction.rs:
+/home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/solana-config-program-1.18.26/src/config_processor.rs:
+/home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/solana-config-program-1.18.26/src/date_instruction.rs:

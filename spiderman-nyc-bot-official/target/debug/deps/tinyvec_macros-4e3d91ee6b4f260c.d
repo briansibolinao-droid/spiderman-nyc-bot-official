@@ -1,0 +1,5 @@
+/workspaces/spiderman-nyc-bot-official/spiderman-nyc-bot-official/target/debug/deps/tinyvec_macros-4e3d91ee6b4f260c.d: /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tinyvec_macros-0.1.1/src/lib.rs
+
+/workspaces/spiderman-nyc-bot-official/spiderman-nyc-bot-official/target/debug/deps/libtinyvec_macros-4e3d91ee6b4f260c.rmeta: /home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tinyvec_macros-0.1.1/src/lib.rs
+
+/home/codespace/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tinyvec_macros-0.1.1/src/lib.rs:

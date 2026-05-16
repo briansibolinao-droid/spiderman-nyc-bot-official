@@ -296,16 +296,16 @@ impl PhoenixController {
 
     /// Send status update to subscribers
     async fn send_status_update(&self) -> Result<(), Box<dyn std::error::Error>> {
-        let status = PhoenixStatus {
-            is_running: self.is_running.load(Ordering::SeqCst),
-            current_opportunities: 0, // Placeholder
-            total_executed_bundles: self.iron_spider.get_stats().total_bundles_submitted,
-            total_profit_lamports: self.iron_spider.get_stats().total_profit_lamports,
-            current_congestion_level: self.slot_monitor.get_congestion_level(),
-            timestamp: std::time::Instant::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis() as u64,
+            let status = PhoenixStatus {
+                is_running: self.is_running.load(Ordering::SeqCst),
+                current_opportunities: 0, // Placeholder
+                total_executed_bundles: self.iron_spider.get_stats().total_bundles_submitted,
+                total_profit_lamports: self.iron_spider.get_stats().total_profit_lamports,
+                current_congestion_level: self.slot_monitor.get_congestion_level(),
+                timestamp: std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .expect("Time should be after UNIX epoch")
+                    .as_millis() as u64,
         };
         
         if let Err(e) = self.phoenix_status_tx.send(status) {
@@ -402,7 +402,7 @@ pub struct PhoenixStats {
     pub math_engine_stats: crate::math_engine::MathEngineStats,
     pub iron_spider_stats: crate::iron_spider::IronSpiderStats,
     pub jito_stats: JitoBundleStats,
-    pub nonce_manager_stats: crate::nonce_manager::NonceManagerStats,
+    pub nonce_manager_stats: crate::nonce_manager::NonceStats,
     pub cex_feed_stats: crate::cex_feed::CexFeedStats,
     pub priority_engine_stats: crate::priority_engine::PriorityEngineStats,
     pub shadow_executor_stats: crate::shadow_executor::ShadowExecutorStats,

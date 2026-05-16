@@ -19,7 +19,7 @@ mod phoenix_controller;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Initialize logger
-    let logger = Arc::new(logger::Logger::new("spiderman_nyc_bot.log"));
+    let logger = Arc::new(logger::Logger::new("main.log")?);
     logger.info("Starting Spiderman-NYC-Bot...".to_string());
     
     // Get configuration from environment variables

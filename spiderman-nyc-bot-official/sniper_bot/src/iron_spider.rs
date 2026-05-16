@@ -278,6 +278,40 @@ impl IronSpider {
             deploy_ratio: self.get_deploy_ratio(),
         }
     }
+
+    /// Get statistics about iron spider operations
+    pub fn get_stats(&self) -> IronSpiderStats {
+        IronSpiderStats {
+            total_bundles_submitted: 0, // Placeholder - would track actual submissions
+            total_profit_lamports: 0,   // Placeholder - would track actual profits
+            pending_input_sum: self.get_pending_input_sum(),
+            wallet_balance: self.get_wallet_balance(),
+            available_lamports: self.get_available_lamports(),
+        }
+    }
+
+    /// Update configuration parameters
+    pub fn update_config(
+        &self,
+        max_bundle_size: Option<usize>,
+        min_profit_threshold: Option<u64>,
+        risk_tolerance: Option<f64>,
+    ) {
+        // Configuration updates would be applied here
+        // For now, this is a placeholder for future implementation
+        let _ = max_bundle_size;
+        let _ = min_profit_threshold;
+        let _ = risk_tolerance;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct IronSpiderStats {
+    pub total_bundles_submitted: u64,
+    pub total_profit_lamports: u64,
+    pub pending_input_sum: u64,
+    pub wallet_balance: u64,
+    pub available_lamports: u64,
 }
 
 #[derive(Debug)]

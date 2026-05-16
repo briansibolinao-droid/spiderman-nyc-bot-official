@@ -241,6 +241,35 @@ impl Matrix {
         Arc::clone(&self.cpta_universe)
     }
 
+    /// Get statistics about matrix operations
+    pub fn get_stats(&self) -> MatrixStats {
+        let total_pools = if let Ok(state_map) = self.canonical_state.read() {
+            state_map.len() as u64
+        } else {
+            0
+        };
+        
+        let dirty_count = if let Ok(state_map) = self.canonical_state.read() {
+            state_map.values().filter(|p| p.dirty).count() as u64
+        } else {
+            0
+        };
+        
+        let cpta_size = if let Ok(cpta_map) = self.cpta_universe.read() {
+            cpta_map.len() as u64
+        } else {
+            0
+        };
+        
+        MatrixStats {
+            total_pools_tracked: total_pools,
+            dirty_pools_count: dirty_count,
+            cex_price: self.cex_price.load(Ordering::Relaxed),
+            wallet_balance: self.wallet_balance.load(Ordering::Relaxed),
+            cpta_universe_size: cpta_size,
+        }
+    }
+
     /// Clear all data (useful for resets)
     pub fn clear_all_data(&self) -> Result<(), Box<dyn std::error::Error>> {
         // Clear canonical state
