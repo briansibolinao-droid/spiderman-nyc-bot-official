@@ -83,7 +83,7 @@ impl ShadowExecutor {
             simulated_profit_lamports: simulated_profit,
             execution_path,
             risk_score,
-            timestamp: std::time::Instant::now()
+            timestamp: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_millis() as u64,
@@ -113,7 +113,7 @@ impl ShadowExecutor {
     ) -> Result<(u64, Vec<String>, f64), Box<dyn std::error::Error>> {
         // For contagion arbitrage, we need to simulate the impact across connected pools
         let mut simulated_profit = opportunity.expected_profit_lamports;
-        let mut execution_path = vec![opportunity.dex.to_string()];
+        let mut execution_path = vec![format!("{:?}", opportunity.dex)];
         let mut risk_score = 0.0;
         
         // Get CPTA universe for this token
@@ -262,7 +262,7 @@ impl ShadowExecutor {
         }
         
         // Check if opportunity is not stale
-        let current_time = std::time::Instant::now()
+        let current_time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
@@ -334,7 +334,7 @@ mod tests {
             input_amount_lamports: sol_to_lamports(1.0),
             expected_output_lamports: sol_to_lamports(1.01),
             expected_profit_lamports: sol_to_lamports(0.01),
-            timestamp_ms: std::time::Instant::now()
+            timestamp_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_millis() as u64,

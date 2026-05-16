@@ -874,7 +874,7 @@ impl MathEngine {
         
         buffer.push_back(TipEntry {
             tip_lamports,
-            timestamp_ms: std::time::Instant::now()
+            timestamp_ms: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_millis() as u64,

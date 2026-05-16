@@ -61,7 +61,7 @@ impl SlotMonitor {
             return Err("Slot monitor is not active".into());
         }
         
-        let current_time = std::time::Instant::now()
+        let current_time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
@@ -227,7 +227,7 @@ impl SlotMonitor {
     /// Convert slot number to estimated timestamp
     pub fn slot_to_timestamp(&self, slot: u64) -> u64 {
         let current_slot = self.get_current_slot();
-        let current_time = std::time::Instant::now()
+        let current_time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
@@ -242,7 +242,7 @@ impl SlotMonitor {
 
     /// Convert timestamp to estimated slot number
     pub fn timestamp_to_slot(&self, timestamp: u64) -> u64 {
-        let current_time = std::time::Instant::now()
+        let current_time = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis() as u64;
@@ -274,7 +274,7 @@ pub struct BundleTimingRecommendation {
 
 // Helper function to estimate time until next slot
 pub fn time_until_next_slot(slot_duration_ms: u64) -> u64 {
-    let current_time = std::time::Instant::now()
+    let current_time = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;

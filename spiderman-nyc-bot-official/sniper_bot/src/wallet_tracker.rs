@@ -123,8 +123,9 @@ impl WalletTracker {
         let mut whales = self.known_whales.lock().unwrap();
         
         let wallet_address = &activity.wallet_address;
-        let current_time = Instant::now()
-            .elapsed()
+        let current_time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
             .as_millis() as u64;
         
         // Get or create pattern
@@ -243,7 +244,7 @@ impl WalletTracker {
         // and predict their next move based on historical patterns
         
         // For now, we'll create a simple opportunity based on whale presence
-        let opportunity_id = format!("whale_{}_{}", whale_address, std::time::Instant::now()
+        let opportunity_id = format!("whale_{}_{}", whale_address, std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_millis());
@@ -371,7 +372,7 @@ mod tests {
             amount_lamports: sol_to_lamports(2000.0), // Above whale threshold
             direction: TradeDirection::Buy,
             slot: 100,
-            timestamp: std::time::Instant::now()
+            timestamp: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_millis() as u64,

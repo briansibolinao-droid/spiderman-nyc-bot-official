@@ -75,7 +75,7 @@ impl PriorityEngine {
                 base_fee,
                 priority_fee,
                 congestion_level,
-                timestamp: Instant::now().duration_since(Instant::UNIX_EPOCH).unwrap().as_millis() as u64,
+                timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64,
             };
             
             if let Err(e) = self.fee_tx.send(fee_update) {

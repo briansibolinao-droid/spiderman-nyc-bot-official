@@ -90,7 +90,7 @@ impl FlowArb {
             token_pair,
             amount_lamports,
             direction,
-            timestamp: std::time::Instant::now()
+            timestamp: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_millis() as u64,
@@ -157,7 +157,7 @@ impl FlowArb {
                     imbalance_ratio,
                     direction: direction.clone(),
                     confidence,
-                    timestamp: std::time::Instant::now()
+                    timestamp: std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .unwrap()
                         .as_millis() as u64,
@@ -251,7 +251,7 @@ impl FlowArb {
                         
                         if expected_profit > 0 {
                             let opportunity = Opportunity {
-                                id: format!("flow_arb_{}", std::time::Instant::now()
+                                id: format!("flow_arb_{}", std::time::SystemTime::now()
                                     .duration_since(std::time::UNIX_EPOCH)
                                     .unwrap()
                                     .as_millis()),
