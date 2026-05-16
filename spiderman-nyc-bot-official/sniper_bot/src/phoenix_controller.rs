@@ -100,7 +100,6 @@ impl PhoenixController {
         let (phoenix_status_tx, _phoenix_status_rx) = mpsc::unbounded_channel();
         
         // Initialize core components
-        let logger = Arc::new(Logger::new("phoenix_controller.log"));
         let slot_monitor = Arc::new(SlotMonitor::new(
             mpsc::unbounded_channel().0,
             100,
@@ -124,14 +123,7 @@ impl PhoenixController {
             nonce_manager.clone(),
             mpsc::unbounded_channel().0,
         )?);
-        let iron_spider = Arc::new(IronSpider::new(
-            rpc_url,
-            private_key,
-            matrix.clone(),
-            nonce_manager.clone(),
-            logger.clone(),
-            max_bundle_size,
-        )?);
+        let iron_spider = Arc::new(IronSpider::new());
         
         // Initialize auxiliary modules
         let (cex_price_tx, _cex_price_rx) = mpsc::unbounded_channel();
@@ -179,7 +171,7 @@ impl PhoenixController {
             iron_spider,
             jito_bundle_manager,
             nonce_manager,
-            logger: Arc::new(logger::Logger::new(iron_spider.clone(), slot_monitor.clone())?),
+            logger: Arc::new(crate::logger::Logger::new(iron_spider.clone(), slot_monitor.clone())?),
             cex_feed,
             priority_engine,
             shadow_executor,
@@ -345,7 +337,7 @@ impl PhoenixController {
     }
 
     /// Get statistics from all components
-    pub fn get_comprehensive_stats(&self) -> PhoenixStats {
+    pub async fn get_comprehensive_stats(&self) -> PhoenixStats {
         PhoenixStats {
             sensor_stats: self.sensor.get_stats(),
             matrix_stats: self.matrix.get_stats(),

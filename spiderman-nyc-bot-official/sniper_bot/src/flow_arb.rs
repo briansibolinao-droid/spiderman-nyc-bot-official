@@ -15,7 +15,7 @@ pub struct FlowImbalanceSignal {
     pub timestamp: u64,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum FlowDirection {
     BuyPressure,
     SellPressure,
@@ -231,7 +231,14 @@ impl FlowArb {
         // Get best pool for this token pair from matrix
         if let Some(pools) = self.matrix.get_pools_for_token(token_a) {
             for pool_info in pools {
-                if pool_info.token_b_mint == token_b || pool_info.token_a_mint == token_b {
+                // Look up PoolState to check token mints
+                let pool_state = self.matrix.get_pool_state(&pool_info.pubkey);
+                let pool_matches = pool_state.as_ref().map_or(false, |ps| {
+                    ps.token_a_mint == token_b || ps.token_b_mint == token_b
+                });
+                if !pool_matches {
+                    continue;
+                }
                     // Create opportunity based on flow direction
                     let (input_token, output_token, input_amount) = if signal.direction == FlowDirection::BuyPressure {
                         // Expect price to go up, so buy now
@@ -256,7 +263,12 @@ impl FlowArb {
                                     .unwrap()
                                     .as_millis()),
                                 pool_key: pool_info.pubkey.clone(),
-                                dex: pool_info.dex.parse().unwrap_or(DexType::Orca),
+                                dex: match pool_info.dex.as_str() {
+                                    "orca" | "Orca" => DexType::Orca,
+                                    "raydium" | "Raydium" => DexType::Raydium,
+                                    "meteora" | "Meteora" => DexType::Meteora,
+                                    _ => DexType::Orca,
+                                },
                                 token_a_mint: input_token,
                                 token_b_mint: output_token,
                                 token_a_is_input: true,

@@ -98,7 +98,7 @@ impl PriorityEngine {
     /// Calculate fees based on current network conditions
     async fn calculate_fees(&self) -> Result<(u64, u64, f64), Box<dyn std::error::Error>> {
         // Get current congestion level from slot monitor
-        let congestion_level = self.slot_monitor.get_congestion_level().await;
+        let congestion_level = self.slot_monitor.get_congestion_level();
         
         // Base fee calculation (simplified)
         let base_fee = 5000; // Fixed base fee for now
