@@ -1,5 +1,6 @@
 use std::env;
 use std::sync::Arc;
+use tokio::sync::mpsc;
 
 mod logger;
 mod sensor;
@@ -18,8 +19,18 @@ mod phoenix_controller;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Initialize logger
-    let logger = Arc::new(logger::Logger::new("main.log")?);
+    // Initialize slot monitor
+    let slot_monitor = Arc::new(slot_monitor::SlotMonitor::new(
+        mpsc::unbounded_channel().0,
+        100,
+        0.3,
+    ));
+    
+    // Initialize iron spider (no arguments needed)
+    let iron_spider = Arc::new(iron_spider::IronSpider::new());
+    
+    // Initialize logger with required dependencies
+    let logger = Arc::new(logger::Logger::new(iron_spider.clone(), slot_monitor.clone())?);
     logger.info("Starting Spiderman-NYC-Bot...".to_string());
     
     // Get configuration from environment variables

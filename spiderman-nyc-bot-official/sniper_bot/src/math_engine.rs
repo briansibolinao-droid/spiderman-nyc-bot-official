@@ -38,6 +38,8 @@ pub const SIMULATION_FRESHNESS_MS: u64 = 50;
 pub const CONGESTION_THRESHOLD_MS: f64 = 500.0;
 pub const CONGESTION_EXIT_MS: f64 = 450.0;
 pub const INVERSE_CAPITAL_CEILING_SOL: f64 = 50.0; // Blueprint Section 2.7
+pub const NONCE_COUNT: u8 = 3; // Number of nonces to use for multi-path submission
+pub const SWARM_THRESHOLD_SOL: f64 = 15.0; // Threshold for swarm detection
 
 // CPTA Boost factor for long-tail CPTA opportunities (Technical Appendix)
 pub const CPTA_BOOST: f64 = 1.5;
